@@ -5,6 +5,23 @@ See `RESULTS_INDEX.md` for which week folder holds which run.
 
 ---
 
+## 2026-11-19: Vectorised QUBO energy in the optimizer loop
+
+**Files:** `base/IBMQExperiments.py`, `base/test_vectorised_energy.py` (new).
+
+**What changed**
+- New `_qubo_energies`: computes E(x) = constant + c·x + xᵀQx for every sampled bitstring at once with numpy. It builds the 0/1 matrix of bitstrings in QUBO variable order, reversed from qiskit order as before.
+- `_counts_to_samples` and `_evaluate_expected_qubo_energy` now use it instead of calling `qubo.objective.evaluate` once per bitstring.
+- `_counts_to_samples` returns the same sample dicts as before (`x`, `fval`, `probability`, `count`), so nothing downstream changes.
+
+**Why:** the per-bitstring Python loop was the largest per-evaluation cost once the samples spread out. On P5 with about 10,000 distinct bitstrings it took 6.2 s, against 0.056 s vectorised. It also has to be fast for larger budgets, 3-layer runs and global optimizers.
+
+**Checks**
+- `test_vectorised_energy.py`, in the container: for P1–P5 and both formulations, every `fval` and the mean energy match `qubo.objective.evaluate` to 1e-9. It also checks that each `x` decodes as before, including a bitstring with a register space. Speedup on 2000 bitstrings: 30–100×.
+- End-to-end NFT run on P1, 20 evaluations: the SPIQ self-check matches (relative error 0.000), and the run reaches the exact ground energy 1.176.
+
+---
+
 ## 2026-11-18: `run_nft.sh` takes the optimizer and the budget
 
 **Files:** `logs/run_nft.sh`.
