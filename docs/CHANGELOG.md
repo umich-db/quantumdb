@@ -5,6 +5,18 @@ See `RESULTS_INDEX.md` for which week folder holds which run.
 
 ---
 
+## 2026-12-02: GPU refinement supports the formulation optimizer set
+
+**Files:** `experiments/gpu_qaoa_refinement.py`, `experiments/test_gpu_qaoa_optimizers.py`, `experiments/SPIQ_GPU_QAOA_GUIDE.md`, `requirements-gpu.txt`.
+
+**What changed:** the exact CPU/GPU refinement runner now accepts `--optimizer cobyla|nft|spsa|aqgd`, records the selected optimizer, stochastic seed, budget type and actual objective-call count, and rebuilds the `q2o` or `qaoa` QUBO recorded in the SPIQ bundle. COBYLA remains the default. Legacy bundles without formulation metadata continue to use `q2o`.
+
+**Why:** the formulation branch already compares these optimizers through the sampled CPU pipeline. The same choices are now available through the exact-statevector GPU path, including the 15-qubit P4 and 24-qubit P5 relaxed circuits.
+
+**Checks:** focused dispatch and SPSA-reproducibility tests pass. GPU smoke tests on the official Week108 P4 bundle completed with all four optimizers, and its initial exact QUBO energy remains `7.4237571632074335`.
+
+---
+
 ## 2026-11-18: `run_nft.sh` takes the optimizer and the budget
 
 **Files:** `logs/run_nft.sh`.

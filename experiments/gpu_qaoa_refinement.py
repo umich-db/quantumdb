@@ -17,6 +17,11 @@ from scipy.optimize import minimize
 from qiskit import qpy
 from qiskit_aer import AerSimulator
 from qiskit_aer.primitives import EstimatorV2
+from qiskit_algorithms.optimizers import AQGD, NFT, SPSA
+from qiskit_algorithms.utils import algorithm_globals
+
+
+OPTIMIZERS = ("cobyla", "nft", "spsa", "aqgd")
 
 
 def _repo_base() -> Path:
@@ -88,16 +93,59 @@ def _load_bundle(path: Path, qpy_path: str | None, allow_unverified_qpy: bool):
 
 
 def _build_qubo(metadata: dict):
-    # Preserve the exact JOO formulation while avoiding dependencies on the
-    # legacy command-line driver and its input-directory conventions.
+    # Rebuild the formulation recorded with the SPIQ artifacts. Legacy bundles
+    # predate this field and used the original q2o encoding.
     import sys
 
     sys.path.insert(0, str(_repo_base()))
     import Scripts.QUBOGenerator as qubo_generator
 
-    return qubo_generator.generate_IBMQ_QUBO_for_left_deep_trees_v2(
+    formulation = metadata.get("formulation", "q2o")
+    if formulation not in qubo_generator.FORMULATIONS:
+        choices = ", ".join(sorted(qubo_generator.FORMULATIONS))
+        raise ValueError(
+            f"Unsupported QUBO formulation {formulation!r}; expected one of {choices}"
+        )
+    return qubo_generator.FORMULATIONS[formulation](
         metadata["card"], metadata["pred"], metadata["pred_sel"]
     )[0]
+
+
+def _run_optimizer(name, objective, initial, budget, seed):
+    """Run one optimizer while preserving COBYLA's existing behavior.
+
+    COBYLA and NFT accept a direct objective-evaluation budget. SPSA and AQGD
+    expose an iteration budget instead, so callers must use the recorded
+    objective-call count for cross-optimizer comparisons.
+    """
+    if name == "cobyla":
+        return minimize(
+            objective,
+            initial,
+            method="COBYLA",
+            options={"maxiter": budget},
+        )
+    if name == "nft":
+        return NFT(maxfev=budget, disp=True).minimize(
+            fun=objective,
+            x0=initial,
+        )
+    if name == "spsa":
+        algorithm_globals.random_seed = seed
+        return SPSA(maxiter=budget).minimize(
+            fun=objective,
+            x0=initial,
+        )
+    if name == "aqgd":
+        return AQGD(maxiter=budget, eta=0.01).minimize(
+            fun=objective,
+            x0=initial,
+        )
+    raise ValueError(f"Unsupported optimizer: {name}")
+
+
+def _budget_kind(name):
+    return "function_evaluations" if name in ("cobyla", "nft") else "iterations"
 
 
 def main() -> None:
@@ -127,7 +175,27 @@ def main() -> None:
         type=int,
         help="Required seed recorded for --initialization random.",
     )
-    parser.add_argument("--maxiter", type=int, default=200)
+    parser.add_argument(
+        "--optimizer",
+        choices=OPTIMIZERS,
+        default="cobyla",
+        help="Classical optimizer (default: cobyla).",
+    )
+    parser.add_argument(
+        "--optimizer-seed",
+        type=int,
+        default=0,
+        help="Random seed used by stochastic optimizers such as SPSA (default: 0).",
+    )
+    parser.add_argument(
+        "--maxiter",
+        type=int,
+        default=200,
+        help=(
+            "Optimizer budget: function evaluations for COBYLA/NFT, iterations "
+            "for SPSA/AQGD (default: 200)."
+        ),
+    )
     parser.add_argument(
         "--progress-every",
         type=int,
@@ -162,6 +230,13 @@ def main() -> None:
             0.0, 2.0 * np.pi, size=len(pcirc.parameters)
         )
     qubo = _build_qubo(bundle["problem_input"])
+    if qubo.get_num_vars() != pcirc.num_qubits:
+        formulation = bundle["problem_input"].get("formulation", "q2o")
+        raise ValueError(
+            "QUBO/circuit qubit mismatch: "
+            f"formulation {formulation!r} produced {qubo.get_num_vars()} variables "
+            f"but the QPY circuit has {pcirc.num_qubits} qubits"
+        )
     operator, offset = qubo.to_ising()
 
     available = AerSimulator().available_devices()
@@ -200,26 +275,37 @@ def main() -> None:
 
     initial_energy = energy(initial)
     if args.maxiter:
-        result = minimize(
+        result = _run_optimizer(
+            args.optimizer,
             energy,
             initial,
-            method="COBYLA",
-            options={"maxiter": args.maxiter},
+            args.maxiter,
+            args.optimizer_seed,
         )
         optimizer_result_energy = float(result.fun)
-        optimizer_result_parameters = result.x.tolist()
+        optimizer_result_parameters = np.asarray(result.x, dtype=float).tolist()
         best_energy = optimizer_result_energy
         best_parameters = optimizer_result_parameters
-        optimizer_success = bool(result.success)
-        optimizer_message = str(result.message)
+        optimizer_success = (
+            bool(result.success) if hasattr(result, "success") else None
+        )
+        optimizer_message = (
+            str(result.message)
+            if hasattr(result, "message")
+            else f"{args.optimizer.upper()} completed"
+        )
+        optimizer_reported_evaluations = getattr(result, "nfev", None)
+        optimizer_reported_iterations = getattr(result, "nit", None)
     else:
-        # Evaluation-only mode avoids a redundant objective call from COBYLA.
+        # Evaluation-only mode avoids a redundant optimizer objective call.
         optimizer_result_energy = None
         optimizer_result_parameters = None
         best_energy = initial_energy
         best_parameters = initial.tolist()
         optimizer_success = None
         optimizer_message = "optimizer skipped (--maxiter 0)"
+        optimizer_reported_evaluations = 0
+        optimizer_reported_iterations = 0
 
     trace_best_index = int(np.argmin(history))
     trace_best_energy = float(history[trace_best_index])
@@ -230,6 +316,7 @@ def main() -> None:
         "spiq_json_sha256": _sha256(bundle_path),
         "qpy": str(circuit_path),
         "qpy_sha256": circuit_hash,
+        "qubo_formulation": bundle["problem_input"].get("formulation", "q2o"),
         "qubits": pcirc.num_qubits,
         "parameters": len(pcirc.parameters),
         "parameter_names": [parameter.name for parameter in pcirc.parameters],
@@ -239,8 +326,21 @@ def main() -> None:
         "initialization": args.initialization,
         "initialization_seed": args.seed,
         "fixed_value": args.fixed_value if args.initialization == "fixed" else None,
-        "requested_optimizer_evaluations": args.maxiter,
+        "optimizer": args.optimizer,
+        "optimizer_seed": args.optimizer_seed if args.optimizer == "spsa" else None,
+        "optimizer_budget_kind": _budget_kind(args.optimizer),
+        "requested_optimizer_budget": args.maxiter,
+        "requested_optimizer_evaluations": (
+            args.maxiter
+            if _budget_kind(args.optimizer) == "function_evaluations"
+            else None
+        ),
+        "requested_optimizer_iterations": (
+            args.maxiter if _budget_kind(args.optimizer) == "iterations" else None
+        ),
         "optimizer_objective_evaluations": len(history) - 1,
+        "optimizer_reported_evaluations": optimizer_reported_evaluations,
+        "optimizer_reported_iterations": optimizer_reported_iterations,
         "explicit_initial_evaluations": 1,
         "best_energy_qubo": best_energy,
         "best_parameters": best_parameters,

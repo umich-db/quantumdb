@@ -4,7 +4,7 @@ This guide explains how to run SPIQ-initialized QAOA with NVIDIA GPU acceleratio
 
 ## 1. Why use a GPU?
 
-After SPIQ produces an initial point, the QAOA optimizer repeatedly performs the same expensive operation: simulate the parameterized quantum circuit and calculate the expected value of the QUBO Hamiltonian. An exact statevector contains `2^Q` complex amplitudes, and COBYLA may request hundreds or thousands of objective evaluations. Statevector evaluation therefore becomes the main computational cost of the QAOA refinement stage as the qubit count grows.
+After SPIQ produces an initial point, the QAOA optimizer repeatedly performs the same expensive operation: simulate the parameterized quantum circuit and calculate the expected value of the QUBO Hamiltonian. An exact statevector contains `2^Q` complex amplitudes, and an optimizer may request hundreds or thousands of objective evaluations. Statevector evaluation therefore becomes the main computational cost of the QAOA refinement stage as the qubit count grows.
 
 GPUs are well suited to this workload because they can process many amplitudes in parallel. The current SPIQ implementation, by contrast, uses Stim's Clifford/stabilizer representation and a CPU genetic search. Moving SPIQ itself to a GPU would require a separate custom GPU stabilizer implementation and is not the simplest or most useful first integration point.
 
@@ -13,7 +13,7 @@ We benchmarked CPU and GPU exact-statevector evaluation on the same RTX 5080 mac
 - In the short benchmark, mean objective latency decreased from 1.673 seconds on CPU to 0.103 seconds on GPU: a 16.2x speedup.
 - Over a complete 2,401-call budget, objective-evaluation time decreased from 1,524.5 seconds (25.41 minutes) to 185.6 seconds (3.09 minutes): an 8.2x speedup.
 
-These numbers measure **QAOA objective-evaluation speedup**, not end-to-end SPIQ-plus-QAOA pipeline speedup. CPU-SPIQ preprocessing, COBYLA control logic, and database-plan decoding are not included. For small 5- or 12-qubit circuits, GPU launch overhead can dominate, so a GPU may provide little or no benefit.
+These numbers measure **QAOA objective-evaluation speedup**, not end-to-end SPIQ-plus-QAOA pipeline speedup. CPU-SPIQ preprocessing, classical optimizer control logic, and database-plan decoding are not included. For small 5- or 12-qubit circuits, GPU launch overhead can dominate, so a GPU may provide little or no benefit.
 
 The implemented data flow is:
 
@@ -25,7 +25,7 @@ JOO input JSON
 SPIQ JSON bundle + per-gate-parameterized circuit QPY
     |
     | GPU: Aer exact-statevector expectation for each QAOA objective call
-    | CPU: COBYLA chooses the next parameter vector
+    | CPU: selected optimizer chooses the next parameter vector
     v
 optimized parameters + QUBO-energy history
     |
@@ -49,7 +49,7 @@ We considered four practical implementation paths:
 
 We selected **Qiskit Aer GPU** for three reasons:
 
-1. **Simple integration.** The QAOA circuit, its per-gate parameters, the QUBO Hamiltonian, and the COBYLA optimizer remain unchanged. The essential change is selecting the GPU backend.
+1. **Simple integration.** The QAOA circuit, its per-gate parameters, and the QUBO Hamiltonian remain unchanged. COBYLA remains the default, while NFT, SPSA, and AQGD can use the same CPU/GPU objective path.
 2. **Controlled comparability.** CPU and GPU use the same Aer `EstimatorV2`, exact-statevector method, double precision, and Ising offset. We can evaluate the same initial point on both backends and verify numerical agreement.
 3. **Measured evidence.** The 20-qubit workload showed an 8.2x reduction in total objective-evaluation time. The choice is supported by an end-to-end objective benchmark rather than theoretical GPU throughput alone.
 
@@ -176,7 +176,7 @@ $OUT/spiq/spiq_pcirc_example_reps2_4rel_3pred.qpy
 $OUT/spiq/spiq_trace_example_reps2_4rel_3pred.txt
 ```
 
-The JSON field named `relaxed_initial_point` is the code-level name for the per-gate initial parameter vector. It is ordered exactly like `pcirc.parameters` in the QPY circuit. Treat the JSON and QPY as one inseparable bundle. Do not copy only the numerical vector and reconstruct a circuit that merely appears equivalent, and do not sort the parameters by name.
+The JSON field named `relaxed_initial_point` is the code-level name for the per-gate initial parameter vector. It is ordered exactly like `pcirc.parameters` in the QPY circuit. Treat the JSON and QPY as one inseparable bundle. Do not copy only the numerical vector and reconstruct a circuit that merely appears equivalent, and do not sort the parameters by name. The GPU runner rebuilds the QUBO formulation recorded in `problem_input.formulation`; legacy bundles without that field default to the original `q2o` formulation.
 
 The GPU runner consumes the primary `relaxed_initial_point`. If SPIQ exports additional candidates in `relaxed_initial_points`, the runner does not select among or run them automatically; evaluating those points requires separate, explicitly identified runs.
 
@@ -189,6 +189,7 @@ CUDA_VISIBLE_DEVICES=0 "$GPU_PY" experiments/gpu_qaoa_refinement.py \
   --spiq-json "$OUT/spiq/spiq_initial_point_example_reps2_4rel_3pred.json" \
   --qpy "$OUT/spiq/spiq_pcirc_example_reps2_4rel_3pred.qpy" \
   --device GPU \
+  --optimizer cobyla \
   --initialization spiq \
   --maxiter 400 \
   --progress-every 50 \
@@ -219,12 +220,32 @@ If the circuit is transpiled and receives a layout, map the observable to the sa
 ### Evaluation-budget convention
 
 - The explicit initialization evaluation is outside the optimizer-call budget.
-- `--maxiter 400` gives SciPy COBYLA a maximum of 400 optimizer objective calls. COBYLA may terminate normally before reaching that limit.
+- `--optimizer` accepts `cobyla` (the backward-compatible default), `nft`, `spsa`, or `aqgd`.
+- For COBYLA and NFT, `--maxiter 400` configures a 400-function-evaluation budget. Either optimizer may terminate normally before reaching it; Qiskit NFT may also make a small number of setup or terminal calls beyond its `maxfev` setting.
+- For SPSA and AQGD, `--maxiter 400` is an iteration budget. These optimizers can make multiple objective calls per iteration, so compare runs using `optimizer_objective_evaluations`, not only the requested budget.
+- SPSA's automatic calibration adds objective calls before its iterations, while AQGD's numerical gradients scale their call count with the number of circuit parameters.
+- SPSA is stochastic. Its default `--optimizer-seed 0` is recorded in the result; pass a different explicit seed for independent trials.
 - COBYLA's first objective call commonly reevaluates the initial point. Keep that call in the history.
 - `objective_history_qubo[0]` is the explicit initialization evaluation; subsequent entries are optimizer calls.
 - A budget checkpoint at `B` must use the cumulative-best-energy parameters observed within the first `B` optimizer calls. It must not use later parameters or select parameters by JOO quality.
 
 The runner saves every evaluated parameter vector, its energy, and its evaluation time in call order. It also records the optimizer-returned point separately from the lowest-energy point observed in the trace.
+
+For example, run NFT on the same exact GPU objective with:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 "$GPU_PY" experiments/gpu_qaoa_refinement.py \
+  --spiq-json "$OUT/spiq/spiq_initial_point_example_reps2_4rel_3pred.json" \
+  --qpy "$OUT/spiq/spiq_pcirc_example_reps2_4rel_3pred.qpy" \
+  --device GPU \
+  --optimizer nft \
+  --initialization spiq \
+  --maxiter 10000 \
+  --output "$OUT/qaoa_gpu_spiq_nft.json"
+```
+
+The optimizer runs on the CPU and requests objective values from Aer; the
+statevector expectation calculation is the part executed on the selected GPU.
 
 ## 8. Verify CPU/GPU equivalence at the initial point
 
@@ -250,7 +271,7 @@ assert math.isclose(cpu, gpu, rel_tol=1e-10, abs_tol=1e-9)
 PY
 ```
 
-The same SPIQ point should produce matching CPU and GPU initial energies within numerical precision. Later COBYLA trajectories may diverge because very small floating-point differences can alter optimizer decisions, so final parameters and final energies need not match bit for bit.
+The same SPIQ point should produce matching CPU and GPU initial energies within numerical precision. Later optimizer trajectories may diverge because very small floating-point differences can alter optimizer decisions, so final parameters and final energies need not match bit for bit.
 
 Bundles created before QPY hashes and parameter-name metadata were added can be loaded only with the explicit `--allow-unverified-qpy` option. Supply `--qpy` as well, verify the source manually, and do not use this compatibility path for newly generated bundles.
 
