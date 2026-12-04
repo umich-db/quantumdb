@@ -37,6 +37,10 @@ from qiskit.algorithms import QAOA
 from qiskit.algorithms.optimizers import AQGD, COBYLA, SPSA
 from qiskit.circuit.library.n_local.qaoa_ansatz import QAOAAnsatz
 from qiskit.providers.aer import QasmSimulator
+try:
+    from qiskit.providers.aer import StatevectorSimulator
+except ImportError:  # pragma: no cover - older Aer versions may not expose it
+    StatevectorSimulator = None
 from qiskit.utils import QuantumInstance
 from qiskit_optimization.algorithms import MinimumEigenOptimizer
 
@@ -69,6 +73,12 @@ parser.add_argument("--spiq_starts", type=int, default=1,
 parser.add_argument("--week", type=str, default="Week84", help="Top-level results directory (relative to base/)")
 parser.add_argument("--iterations", type=int, default=10000, help="Optimizer max iterations")
 parser.add_argument("--input_idx", type=int, default=0, help="Problem folder <idx>_predicates: 0=P1, 1=P2, 2=P3")
+parser.add_argument(
+    "--objective-mode",
+    choices=("exact", "finite-shot"),
+    default="exact",
+    help="CPU objective evaluation: exact statevector (default) or legacy finite-shot sampling.",
+)
 args, _ = parser.parse_known_args()
 
 TRIAL_ID = args.trial
@@ -78,6 +88,7 @@ SPIQ_JSON = args.spiq_json
 current_optim = {0: "AQGD", 1: "COBYLA"}.get(optmi, "SPSA")
 
 SHOTS = 10240  # shots for every sampled readout
+OBJECTIVE_MODE = args.objective_mode
 
 
 def pickle_results(path_string, results):
@@ -92,6 +103,13 @@ def pickle_results(path_string, results):
 def get_local_QASM_backend():
     """Local noiseless simulator used for all paper experiments."""
     return QuantumInstance(backend=QasmSimulator(), shots=SHOTS)
+
+
+def get_local_statevector_backend():
+    """Local noiseless exact simulator used by the new CPU default."""
+    if StatevectorSimulator is None:
+        raise RuntimeError("This Qiskit Aer version does not provide StatevectorSimulator")
+    return QuantumInstance(backend=StatevectorSimulator(), shots=None)
 
 
 def get_IBMQ_backend():
@@ -189,15 +207,52 @@ def _evaluate_expected_qubo_energy(counts, qubo):
     return sum(s["probability"] * s["fval"] for s in _counts_to_samples(counts, qubo))
 
 
-def _sample_min_state(qc, qubo, min_energy_seen, min_eval_idx, min_params):
+def _statevector_to_samples(statevector, qubo):
+    """Convert an exact statevector into the same sample schema as readout counts."""
+    probabilities = statevector.probabilities_dict()
+    samples = []
+    for bitstring, probability in probabilities.items():
+        x = [int(ch) for ch in bitstring.replace(" ", "")[::-1]]
+        samples.append({
+            "x": x,
+            "fval": float(qubo.objective.evaluate(x)),
+            "probability": float(probability),
+            "count": None,
+        })
+    return samples
+
+
+def _evaluate_exact_qubo_energy(circuit, qubo):
+    """Evaluate the diagonal QUBO expectation without sampling noise."""
+    from qiskit.quantum_info import Statevector
+
+    # Exact statevector simulation cannot execute classical measurement
+    # instructions.  The relaxed solver keeps a measured copy for the legacy
+    # QASM path, so strip those instructions for the exact path.
+    if circuit.num_clbits:
+        circuit = circuit.remove_final_measurements(inplace=False)
+    statevector = Statevector.from_instruction(circuit)
+    return sum(s["probability"] * s["fval"] for s in _statevector_to_samples(statevector, qubo))
+
+
+def _sample_min_state(qc, qubo, min_energy_seen, min_eval_idx, min_params, objective_mode="finite-shot"):
     """Re-measure the best-seen parameters (already bound in `qc`) and describe that state."""
-    counts = get_local_QASM_backend().execute(qc).get_counts()
-    samples = _counts_to_samples(counts, qubo)
+    if objective_mode == "exact":
+        from qiskit.quantum_info import Statevector
+
+        if qc.num_clbits:
+            qc = qc.remove_final_measurements(inplace=False)
+        samples = _statevector_to_samples(Statevector.from_instruction(qc), qubo)
+        shots = None
+    else:
+        counts = get_local_QASM_backend().execute(qc).get_counts()
+        samples = _counts_to_samples(counts, qubo)
+        shots = sum(counts.values())
     return {
         "min_energy": float(min_energy_seen),
         "min_eval_idx": min_eval_idx,
         "min_params": min_params,
-        "shots": sum(counts.values()),
+        "shots": shots,
         "samples": samples,
     }
 
@@ -223,11 +278,14 @@ def solve_with_QAOA_spiq(
     expected_energy=None,
     sanity_check_tolerance=0.25,
     log_suffix="",
+    objective_mode=OBJECTIVE_MODE,
 ):
     """
     SPIQ-initialized QAOA: optimise over the RELAXED ansatz (one parameter
     per gate, as produced by SPIQ), starting from SPIQ's Clifford point and
-    minimising the sampled diagonal QUBO cost.
+    minimising the diagonal QUBO cost.  The CPU default evaluates this cost
+    exactly from a statevector; ``objective_mode="finite-shot"`` retains the
+    historical 10,240-shot estimator.
 
     If `expected_energy` (SPIQ's Ising-scale energy_best) is given, first
     checks that binding the initial point into pcirc reproduces it.
@@ -235,7 +293,13 @@ def solve_with_QAOA_spiq(
     Returns (response, final_point, used_eval, min_state_buffer, energy_log_path);
     the first four match `solve_with_QAOA`.
     """
-    quantum_instance = get_local_QASM_backend() if use_local_simulator else get_IBMQ_backend()
+    if objective_mode not in ("exact", "finite-shot"):
+        raise ValueError(f"Unknown objective mode: {objective_mode}")
+    quantum_instance = (
+        get_local_QASM_backend() if use_local_simulator and objective_mode == "finite-shot"
+        else get_IBMQ_backend() if not use_local_simulator
+        else None
+    )
 
     os.makedirs(result_dir, exist_ok=True)
     energy_log_path = os.path.join(
@@ -268,7 +332,10 @@ def solve_with_QAOA_spiq(
         )
 
     def evaluate_qubo_energy_only(theta_vec):
-        counts = quantum_instance.execute(_bind(theta_vec)).get_counts()
+        circuit = _bind(theta_vec)
+        if objective_mode == "exact":
+            return _evaluate_exact_qubo_energy(circuit, qubo)
+        counts = quantum_instance.execute(circuit).get_counts()
         return _evaluate_expected_qubo_energy(counts, qubo)
 
     def cost_fn(theta_vec):
@@ -296,8 +363,11 @@ def solve_with_QAOA_spiq(
         # is in the QUBO basis. The two differ exactly by the offset returned
         # by qubo.to_ising(), so subtract it before comparing.
         _op, ising_offset = qubo.to_ising()
-        sanity_counts = get_local_QASM_backend().execute(_bind(relaxed_initial_point)).get_counts()
-        sanity_energy_qubo = _evaluate_expected_qubo_energy(sanity_counts, qubo)
+        if objective_mode == "exact":
+            sanity_energy_qubo = _evaluate_exact_qubo_energy(_bind(relaxed_initial_point), qubo)
+        else:
+            sanity_counts = get_local_QASM_backend().execute(_bind(relaxed_initial_point)).get_counts()
+            sanity_energy_qubo = _evaluate_expected_qubo_energy(sanity_counts, qubo)
         sanity_energy_ising = sanity_energy_qubo - float(ising_offset)
         rel_err = abs(sanity_energy_ising - expected_energy) / max(abs(expected_energy), 1e-9)
         print(
@@ -332,7 +402,10 @@ def solve_with_QAOA_spiq(
     samples = []
     if min_params is not None:
         try:
-            min_state_buffer = _sample_min_state(_bind(min_params), qubo, min_energy_seen, min_eval_idx, min_params)
+            min_state_buffer = _sample_min_state(
+                _bind(min_params), qubo, min_energy_seen, min_eval_idx, min_params,
+                objective_mode=objective_mode,
+            )
             samples = min_state_buffer["samples"]
         except Exception as exc:
             print(f"[spiq-solver] sampling best-seen params failed: {exc}")
@@ -361,7 +434,11 @@ def solve_with_QAOA(qubo, iterations, result_dir, reps=TAG, use_local_simulator=
     Returns (qaoa_result, final_point, used_eval, min_state_buffer) where
     min_state_buffer holds samples of the minimum-energy parameters seen.
     """
-    quantum_instance = get_local_QASM_backend() if use_local_simulator else get_IBMQ_backend()
+    quantum_instance = (
+        get_local_statevector_backend() if use_local_simulator and OBJECTIVE_MODE == "exact"
+        else get_local_QASM_backend() if use_local_simulator
+        else get_IBMQ_backend()
+    )
 
     os.makedirs(result_dir, exist_ok=True)
     energy_log_path = os.path.join(result_dir, f"energy_per_iteration_{iterations}_{current_optim}_{TAG}_{TRIAL_ID}.csv")
@@ -414,7 +491,10 @@ def solve_with_QAOA(qubo, iterations, result_dir, reps=TAG, use_local_simulator=
             ansatz = QAOAAnsatz(op, reps)
             qc = ansatz.assign_parameters(dict(zip(ansatz.parameters, min_params)), inplace=False)
             qc.measure_all()
-            min_state_buffer = _sample_min_state(qc, qubo, min_energy_seen, min_eval_idx, min_params)
+            min_state_buffer = _sample_min_state(
+                qc, qubo, min_energy_seen, min_eval_idx, min_params,
+                objective_mode=OBJECTIVE_MODE,
+            )
         except Exception:
             min_state_buffer = None
 
