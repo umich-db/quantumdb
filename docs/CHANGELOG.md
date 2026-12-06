@@ -5,6 +5,235 @@ See `RESULTS_INDEX.md` for which week folder holds which run.
 
 ---
 
+## 2026-11-19: Vectorised QUBO energy in the optimizer loop
+
+**Files:** `base/IBMQExperiments.py`, `base/test_vectorised_energy.py` (new).
+
+**What changed**
+- New `_qubo_energies`: computes E(x) = constant + c·x + xᵀQx for every sampled bitstring at once with numpy. It builds the 0/1 matrix of bitstrings in QUBO variable order, reversed from qiskit order as before.
+- `_counts_to_samples` and `_evaluate_expected_qubo_energy` now use it instead of calling `qubo.objective.evaluate` once per bitstring.
+- `_counts_to_samples` returns the same sample dicts as before (`x`, `fval`, `probability`, `count`), so nothing downstream changes.
+
+**Why:** the per-bitstring Python loop was the largest per-evaluation cost once the samples spread out. On P5 with about 10,000 distinct bitstrings it took 6.2 s, against 0.056 s vectorised. It also has to be fast for larger budgets, 3-layer runs and global optimizers.
+
+**Checks**
+- `test_vectorised_energy.py`, in the container: for P1–P5 and both formulations, every `fval` and the mean energy match `qubo.objective.evaluate` to 1e-9. It also checks that each `x` decodes as before, including a bitstring with a register space. Speedup on 2000 bitstrings: 30–100×.
+- End-to-end NFT run on P1, 20 evaluations: the SPIQ self-check matches (relative error 0.000), and the run reaches the exact ground energy 1.176.
+
+---
+
+## 2026-11-18: `run_nft.sh` takes the optimizer and the budget
+
+**Files:** `logs/run_nft.sh`.
+
+**What changed:** two optional arguments, the optimizer (`1` = COBYLA, `3` = NFT; default 3) and the number of evaluations (default 1000). The result, readout and pickle paths follow the budget. Called with three arguments, it does exactly what it did before.
+
+**Why:** to rerun P4/P5 from the same SPIQ start with 10000 evaluations, under both optimizers (Week117–120).
+
+**Checks:** Week117 and Week119 ran end to end, including postprocessing, and wrote to the `iterations_10000/.../COBYLA` and `.../NFT` paths.
+
+---
+
+## 2026-11-12: Gate inventory of the QAOA circuits, and hardware compile
+
+**Files:** `base/circuit_gate_report.py` (new), `docs/hamiltonians/circuit_gates.json` (new), `docs/circuitanalysis.md` (new).
+
+**What changed**
+- `circuit_gate_report.py`: for P1–P5, both formulations and 1–3 layers, counts every gate type in three versions of the circuit:
+  - the plain QAOA circuit;
+  - the SPIQ circuit that the runs execute;
+  - at 2 layers, the circuit compiled for FakeBrooklyn (65-qubit heavy-hex), with SWAP overhead and estimated success probability.
+  It doesn't simulate anything.
+- `circuitanalysis.md`: the gate tables, the exact counting rules, the pattern by workload, the hardware results, and suggestions for what to analyze next.
+
+**Why:** the user asked which gates the circuits contain, how many of each per workload and formulation, what pattern they follow, and whether the new circuit is better.
+
+**Checks:**
+- The rebuilt SPIQ circuits have the same gate counts as the saved `spiq_pcirc_*.qpy` from Weeks 105–111.
+- All 12 counting rules in §3 hold for all 30 rows.
+
+---
+
+## 2026-11-11: Circuit depth and Pauli-term structure, old vs new
+
+**Files:** `base/circuit_depth_report.py` (new), `docs/hamiltonians/circuit_depth.json` (new), `docs/problem-formulation.md`.
+
+**What changed**
+- `circuit_depth_report.py` (new): builds the QAOA circuit for P1–P5 and both formulations at 1–3 layers, decomposed into CNOT, RZ, RX and H, and records the depth, the CNOT count, the CNOT depth and the most couplings on a single qubit. It doesn't simulate anything.
+- `problem-formulation.md` §9.6 (new): depth per workload, how depth relates to the Pauli terms, how the terms are spread, the rule ZZ ≈ n²/(2J), and how the term count scales.
+
+**Why:** the user asked how circuit depth and the number and spread of Pauli terms differ between the formulations, and how they scale.
+
+**Checks:** CNOTs = 2 × ZZ terms × layers holds for all 30 circuits, and the ZZ-count rule reproduces all 10 Hamiltonians.
+
+---
+
+## 2026-10-28: General form of both Hamiltonians, and the experiment log moved to the results index
+
+**Files:** `base/test_hamiltonian_form.py` (new), `docs/problem-formulation.md`, `docs/RESULTS_INDEX.md`.
+
+**What changed**
+- `problem-formulation.md` §9.0 (new): the general formulas for the old and new Hamiltonians: the QUBO weights, the full Pauli (Z/ZZ) form of both, and the counting rule for the ZZ terms.
+- `test_hamiltonian_form.py` (new): builds every coefficient from those formulas (including the closed-form Z coefficients of both formulations) and compares it with `qubo.to_ising()` for P1–P5 and both formulations.
+- The experiment log (old §9) moved to `RESULTS_INDEX.md`, under "Findings: formulation experiments". Verification is now §9.
+
+**Why:** the user asked for the general form of the Hamiltonians, and for the experiment log to live in one place.
+
+**Checks:** `test_hamiltonian_form.py` passes in the container for all 10 cases, with a maximum error of 3e-13.
+
+---
+
+## 2026-10-27: Hamiltonian verification, plain-language intuition, and NFT optimizer runs (Week112–116)
+
+**Files:** `base/IBMQExperiments.py`, `base/hamiltonian_report.py` (new), `graphs/nft.rmd` (new), `logs/run_nft.sh` (new), `docs/hamiltonians/` (new), `graphs/formulation.rmd`, `docs/problem-formulation.md`.
+
+**What changed**
+- `IBMQExperiments.py`: `--optimizer 3` = NFT (`NFT(maxfev=iterations)`), so it gets the same 1000-evaluation budget as COBYLA. Results go under `.../reps_2/NFT/`.
+- `hamiltonian_report.py` (new): for P1–P5 and both formulations, it writes the full Ising Hamiltonian and counts the terms, the coefficient range and the offset. Up to 24 qubits it also runs the exact eigensolver plus a brute force over all 2^n bitstrings. It checks whether the lowest energy is a real plan and how many bitstrings sit below the best plan, and computes the best-vs-second-best gap. Output goes to `docs/hamiltonians/`.
+- `problem-formulation.md`: a new "The intuition, in plain terms" subsection at the start of §5, with database analogies, and a new "Verification" section (now §9) covering the Hamiltonians, the eigensolver, degradation checks, and pros and cons.
+- `graphs/nft.rmd` (new): NFT vs COBYLA on one plot per workload (energy over iterations plus a normalized best-so-far panel) and optimal-ratio tables, first vs final iteration, for raw and fallback decoding. Its optimal ratios match `formulation.rmd` (P4 fallback 0.252).
+- `formulation.rmd`: run paths now include the optimizer (an `optimizer` column; COBYLA for all earlier runs). New section 10 compares NFT and COBYLA from the same single-start SPIQ points.
+
+**Why:** the user asked for the Hamiltonians and eigensolver results to be compared across formulations and documented, for the intuition behind the changes, and for P1–P5 to be run with NFT instead of COBYLA.
+
+**Checks**
+- The eigensolver and the brute force agree to within 1e-13 in every case.
+- The best-plan energies match the exact ground energies for the new formulation.
+- The NFT runs reuse the Week105–109 SPIQ JSONs, so only the optimizer differs.
+- `formulation.rmd` knits without errors through section 10. Sections 1–9 still find all their runs now that the paths include the optimizer.
+- The `hamiltonian_report.py` rerun in the container matches the numbers in §9 "Verification" of `problem-formulation.md`.
+
+**Results:** NFT vs COBYLA final energies: P1 and P3 at the ground state with both. P2 4.860 vs 5.100. P4 7.390 vs 7.380. P5 17.504 vs 17.482. The share at the best plan is unchanged on every problem. Details are in `RESULTS_INDEX.md`, "Findings".
+
+---
+
+## 2026-10-21: Old vs new formulation on P4/P5, comparing SPIQ starting points only (Week110–111)
+
+**Files:** `base/config.py`, `base/spiq_initialization.py`, `base/spiq_sample.py` (new), `logs/run_spiq_only.sh` (new), `graphs/formulation.rmd`, docs.
+
+**What changed**
+- `config.py`: the `QUBO_FORMULATION` environment variable overrides `qubo-formulation` for one run, so q2o can run without editing the file.
+- `spiq_initialization.py`: above `MAX_EXACT_QUBITS = 25` it skips the exact ground-state solve and the statevector self-check. Both need a 2^n vector (16 GB at 30 qubits). The JSON then stores `exact_ground_state: null`.
+- `spiq_sample.py` (new): samples a saved SPIQ starting point with stim and decodes it with `Postprocessing.readout`. It writes `<json>_readout.csv` and prints the share of valid plans, the share at the best plan and the cost distribution.
+- `formulation.rmd` section 9: q2o vs qaoa starting points for P4/P5 (boxplots, summary table, bar chart, uniform-random baseline). Runs whose files haven't been pulled yet are left out.
+
+**Why:** the user wanted an old-vs-new comparison on P4/P5. QAOA can't be simulated at 30/52 qubits, but the Clifford starting point can be sampled at any size.
+
+**Checks**
+- `spiq_sample.py` asserts that the rebuilt stim circuit gives the GA's energy exactly, and that the mean sampled QUBO energy is within 5 standard errors of the SPIQ expectation, which checks the bit order. On Week108/109 it reproduced the QAOA first-iteration readouts (P4: 330 at 50%).
+- Both q2o runs finished. `formulation.rmd` knits without errors (118 figures).
+- Results: valid plans P4 0.247 (new) vs 0.003 (old), P5 0.065 vs 0.000 (`docs/RESULTS_INDEX.md`, "Findings").
+
+---
+
+## 2026-10-20: 5- and 6-table problems (P4, P5) with single-start SPIQ (Week108–109)
+
+**Files:** `base/ExperimentalAnalysis/IBMQ/QPUPerformance/Problems/JSON/3_predicates/`, `4_predicates/` (new), `base/IBMQExperiments.py`, `base/test_qubo_formulation.py`, `graphs/formulation.rmd`, docs.
+
+**What changed**
+- New problems P4 (`--input_idx 3`, 5 tables, 5 join conditions, 15 qubits) and P5 (`--input_idx 4`, 6 tables, 7 join conditions, 24 qubits).
+- `check_qubit_from_qubo_and_exit` cap raised from 23 to 25 qubits. Otherwise P5 (24) exits before running.
+- `test_qubo_formulation.py` covers P1–P5. A vectorised brute force over all 2^n bitstrings checks that the ground state is a valid plan with the true optimal cost.
+- `formulation.rmd` section 8: the P4/P5 input table, boxplots, energy curves, and a P1–P5 single-start summary with a normalized plot.
+- `plot_energy_curves` normalization: when a run starts at the ground state (start − ground ≈ 0), it now plots the raw gap instead of dividing by zero.
+
+**Why:** the user asked for one 5-table and one 6-table join, with the new formulation and single-start SPIQ. Week104/105, the weeks the user named, already held results, so these runs use Week108/109.
+
+**Checks**
+- `test_qubo_formulation.py` passes in the container. Ground states are valid and optimal: P4 cost 165, energy 4.908; P5 cost 1605, energy 8.340.
+- Both runs finished without errors and wrote `pcirc.qpy`.
+- `formulation.rmd` knits without errors (109 figures).
+- Results: optimal ratio P4 0.000 raw / 0.252 fallback, P5 0.000 (`docs/RESULTS_INDEX.md`, "Findings").
+
+---
+
+## 2026-10-13: Single-start SPIQ with the new formulation (Week105–107) and its plots
+
+**Files:** `graphs/formulation.rmd`, docs. No pipeline code changes.
+
+**What changed**
+- `formulation.rmd` has a new section 6 for single-start SPIQ (boxplots, energy over iterations, all three workloads on one normalized plot). The comparisons are now section 7.
+- Section 7.2 now compares random, single-start and multi-start SPIQ under the new formulation: ratio table and bars, an energy table, and raw energy curves.
+- The overview table (7.3) includes the single-start runs.
+
+**Why:** the user asked for the single-start SPIQ baseline with the new formulation, with the same plots as before.
+
+**Checks**
+- All three runs loaded SPIQ (`[diag]` rel_err ≤ 1e-15) and wrote `pcirc.qpy`.
+- `formulation.rmd` knits without errors (98 figures).
+- Results: optimal ratio P1 1.000, P2 0.000, P3 1.000 (`docs/RESULTS_INDEX.md`, "Findings").
+
+---
+
+## 2026-10-12: Multi-start SPIQ with the new formulation (Week102–104) and its plots
+
+**Files:** `graphs/formulation.rmd` (sections 4–6), docs. No code changes to the pipeline.
+
+**What changed**
+- `formulation.rmd` gained:
+  - section 4: Week102–104 boxplots, the winning run's energy and every start's energy log;
+  - section 5: Week93–95 boxplots;
+  - section 6: multi-SPIQ old vs new, new-formulation random vs multi-SPIQ, and one overview table of every run.
+- The energy tables have a new `gap_to_ground` column. `share_to_bottom` is NA when a run starts at the ground state, because it is 0/0 there; Week102 and Week104 start at the ground state.
+
+**Why:** the user asked for the like-for-like comparison of Week93–95 under the new formulation.
+
+**Setup found along the way (not changed in the repo):** the SPIQ step must write QPY that the QAOA environment (qiskit-terra 0.19.2) can read.
+- `requirements-spiq.txt` pins qiskit ≥ 0.44. Installed that way, the QPY files are unreadable, and `IBMQExperiments.py` silently falls back to random-start QAOA.
+- The working setup is the QAOA environment plus only `stim==1.16.0` and `pygad==3.3.1`, installed with `pip --target /home/repro/spiq-site`.
+- The container driver used for these runs (`logs/run_diverse.sh` inside the container, not in the repo) stops if `pcirc.qpy` is missing, so a silent fallback cannot go unnoticed.
+
+**Checks**
+- All three runs loaded SPIQ ([diag] rel_err ≤ 1.3e-15) and wrote `pcirc.qpy`.
+- `formulation.rmd` knits without errors (82 figures).
+- The results are in `docs/RESULTS_INDEX.md`, "Findings": optimal ratio P1 1.000, P2 0.503, P3 1.000.
+
+---
+
+## 2026-10-12: Formulation comparison plots (`graphs/formulation.rmd`)
+
+**Files:** `graphs/formulation.rmd` (new)
+
+**What changed:** a new R Markdown file that plots the random-initialization runs for both formulations: new = Week96–98, old = Week99–101. It has:
+- energy-vs-cost boxplots (final and first iteration, raw and fallback) and energy over iterations for every run;
+- the three new-formulation workloads together on one normalized plot;
+- optimal-ratio and start/final-energy tables (`kable`) with bar charts;
+- old-vs-new energy-over-iteration plots per workload, both normalized and raw.
+
+The boxplot and energy helpers come from `qcdkm.rmd` and `visualization.rmd`. The boxplot's size legend now lets ggplot choose its breaks, because one break per distinct probability covered the P2/P3 plots. Paths are relative to the repo root, not hard-coded.
+
+**Why:** visual record of the formulation change. Energies of the two formulations are on different scales, so the comparisons use a normalized energy (1 = start, 0 = lowest possible).
+
+**Checks:** the file knits with `rmarkdown::render` without errors (39 figures). Its tables match `docs/RESULTS_INDEX.md`, "Findings".
+
+---
+
+## 2026-10-12: New "qaoa" QUBO formulation; checker applies repeated join conditions
+
+**Files:** `base/Scripts/QUBOGenerator.py`, `base/Scripts/Postprocessing.py`, `base/config.py`,
+`base/IBMQExperiments.py`, `base/spiq_initialization.py`, `base/postprocess_results.py`,
+`base/test_qubo_formulation.py` (new), `docs/problem-formulation.md`
+
+**What changed**
+- New builder `generate_qaoa_qubo_left_deep`:
+  - no join-condition bits; a condition applying is written as the product of its two table bits;
+  - the cost is log size per join step, not squared;
+  - penalty weight = 1.1 × the largest log table size.
+- The qubits drop to 3 / 8 / 8 (from 5 / 12 / 20).
+- `config.py` has a new `"qubo-formulation"` setting (`"qaoa"` by default, or `"q2o"`), read by all three scripts through `QUBOGenerator.FORMULATIONS`.
+- SPIQ file names end in `_<formulation>` and the JSON records the formulation. `IBMQExperiments.py` refuses a SPIQ file made for the other formulation.
+- `get_selectivity_for_new_relation` now multiplies every condition between the new table and the joined ones. Before, it used `pred.index`, so a pair listed twice used only its first selectivity.
+
+**Why:** with the old penalty weight (λ = number of join steps), P1's and P2's lowest-energy bitstrings were fake plans. P2's decodes to the cost-465 plan seen in 99.99% of Week94 samples. The full explanation is in `docs/problem-formulation.md`. The checker fix brings P3's cost in line with the energy: the best plan scores 29.4 (written as 29), not 39. Old Week95 CSVs still use 39.
+
+**Checks**
+- An exact evaluation of every bitstring (numpy, no QAOA) gives a real, best-cost plan as the lowest energy for P1–P3.
+- The checker gives 15 / 315 / 29.4.
+- `test_qubo_formulation.py` passes in the container. It first failed because `objective.evaluate` rejects tuples, so the test now passes `list(x)`.
+- The first runs with the new formulation are random-start Week96–98 (`docs/RESULTS_INDEX.md`, `docs/RESULTS_INDEX.md`, "Findings").
+
+---
+
 ## 2026-09-30: Optimal-ratio tables for the seeded multi-start runs
 
 **Files:** `graphs/seeded-multi-spiq.rmd`

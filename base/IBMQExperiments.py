@@ -33,7 +33,7 @@ from types import SimpleNamespace
 
 import numpy as np
 from qiskit import IBMQ
-from qiskit.algorithms.optimizers import AQGD, COBYLA, SPSA
+from qiskit.algorithms.optimizers import AQGD, COBYLA, NFT, SPSA
 from qiskit.circuit import ParameterExpression
 from qiskit.circuit.library.n_local.qaoa_ansatz import QAOAAnsatz
 from qiskit.providers.aer import QasmSimulator
@@ -62,7 +62,7 @@ from clapton.circuit_manipulation import (
 parser = argparse.ArgumentParser()
 parser.add_argument("--trial", type=int, default=1, help="Trial number, used in result paths")
 parser.add_argument("--reps", type=int, default=1, help="QAOA depth p")
-parser.add_argument("--optimizer", type=int, default=0, help="0=AQGD, 1=COBYLA (used in the paper), 2=SPSA")
+parser.add_argument("--optimizer", type=int, default=0, help="0=AQGD, 1=COBYLA (used in the paper), 2=SPSA, 3=NFT")
 parser.add_argument(
     "--spiq_json",
     type=str,
@@ -77,14 +77,14 @@ parser.add_argument("--spiq_starts", type=int, default=1,
                     help="Number of SPIQ candidate points to optimise from (multi-start); best run is kept")
 parser.add_argument("--week", type=str, default="Week84", help="Top-level results directory (relative to base/)")
 parser.add_argument("--iterations", type=int, default=10000, help="Optimizer max iterations")
-parser.add_argument("--input_idx", type=int, default=0, help="Problem folder <idx>_predicates: 0=P1, 1=P2, 2=P3")
+parser.add_argument("--input_idx", type=int, default=0, help="Problem folder <idx>_predicates: 0=P1, 1=P2, 2=P3, 3=P4 (5 tables), 4=P5 (6 tables)")
 args, _ = parser.parse_known_args()
 
 TRIAL_ID = args.trial
 TAG = args.reps
 optmi = args.optimizer
 SPIQ_JSON = args.spiq_json
-current_optim = {0: "AQGD", 1: "COBYLA"}.get(optmi, "SPSA")
+current_optim = {0: "AQGD", 1: "COBYLA", 3: "NFT"}.get(optmi, "SPSA")
 
 SHOTS = 10240  # shots for every sampled readout
 
@@ -118,6 +118,8 @@ def get_optimizer(iterations):
         return COBYLA(maxiter=iterations, rhobeg=2.0, tol=1e-12, disp=True)
     if optmi == 2:
         return SPSA(maxiter=iterations)
+    if optmi == 3:  # one angle per rotation (SPIQ relaxed circuit) is the case NFT's sinusoid fit assumes
+        return NFT(maxfev=iterations, disp=True)
     return AQGD(maxiter=iterations, eta=0.01)
 
 
@@ -170,6 +172,13 @@ def _load_spiq_initialization(json_path):
             f"Tried: {candidates}"
         )
 
+    spiq_formulation = meta.get("problem_input", {}).get("formulation", "q2o")
+    if spiq_formulation != config.configuration["qubo-formulation"]:
+        raise ValueError(
+            f"{json_path} was built for qubo-formulation {spiq_formulation!r}, but config.py selects "
+            f"{config.configuration['qubo-formulation']!r}. Regenerate it or change config.py."
+        )
+
     with open(qpy_path, "rb") as f:
         pcirc = qpy.load(f)[0]
     points = meta.get("relaxed_initial_points", [meta["relaxed_initial_point"]])[:args.spiq_starts]
@@ -185,17 +194,27 @@ def _counts_to_samples(counts, qubo):
     `fval` is the QUBO objective of x.
     """
     shots = sum(counts.values())
-    samples = []
-    for bitstring, cnt in counts.items():
-        x = [int(ch) for ch in bitstring.replace(" ", "")[::-1]]
-        samples.append({"x": x, "fval": float(qubo.objective.evaluate(x)),
-                        "probability": cnt / shots if shots else 0.0, "count": cnt})
-    return samples
+    X, fvals = _qubo_energies(counts, qubo)
+    return [{"x": x, "fval": float(f), "probability": cnt / shots if shots else 0.0, "count": cnt}
+            for x, f, cnt in zip(X.astype(int).tolist(), fvals, counts.values())]
+
+
+def _qubo_energies(counts, qubo):
+    """QUBO value of every bitstring in `counts` at once: E(x) = const + c.x + x^T Q x.
+
+    Same numbers as qubo.objective.evaluate(x) per bitstring (test_vectorised_energy.py),
+    about 100x faster on 10k distinct bitstrings. Returns (X, energies), X in QUBO variable order.
+    """
+    obj = qubo.objective
+    X = np.array([list(b.replace(" ", "")[::-1]) for b in counts], dtype=np.int8).astype(float)
+    X = X.reshape(len(counts), qubo.get_num_vars())
+    return X, obj.constant + X @ obj.linear.to_array() + np.einsum("ij,jk,ik->i", X, obj.quadratic.to_array(), X)
 
 
 def _evaluate_expected_qubo_energy(counts, qubo):
     """Diagonal cost Hamiltonian: <H_C> = sum_x p(x) * qubo.objective.evaluate(x) (QUBO scale)."""
-    return sum(s["probability"] * s["fval"] for s in _counts_to_samples(counts, qubo))
+    _, fvals = _qubo_energies(counts, qubo)
+    return float(np.fromiter(counts.values(), float) @ fvals / sum(counts.values()))
 
 
 def _sample_min_state(qc, qubo, min_energy_seen, min_eval_idx, min_params):
@@ -421,7 +440,7 @@ def solve_with_QAOA(qubo, iterations, result_dir, reps=TAG, use_local_simulator=
     return response, final_point, used_eval, min_state_buffer
 
 
-def check_qubit_from_qubo_and_exit(qubo, max_qubits=23):
+def check_qubit_from_qubo_and_exit(qubo, max_qubits=25):
     """Exit early if the QUBO needs more qubits than we can simulate."""
     try:
         num_qubits = qubo.get_num_binary_vars()
@@ -449,8 +468,8 @@ def conduct_IBMQ_QPU_experiments():
         card, pred, pred_sel = ProblemGenerator.get_join_ordering_problem('ExperimentalAnalysis/IBMQ/QPUPerformance/Problems/JSON/' + str(i) + '_predicates')
 
         print("Generating qubo", flush=True)
-        qubo, penalty_weight = QUBOGenerator.generate_IBMQ_QUBO_for_left_deep_trees_v2(card, pred, pred_sel)
-        check_qubit_from_qubo_and_exit(qubo, max_qubits=23)
+        qubo, penalty_weight = QUBOGenerator.FORMULATIONS[config.configuration["qubo-formulation"]](card, pred, pred_sel)
+        check_qubit_from_qubo_and_exit(qubo)
 
         currentPath = f'{args.week}/ExperimentalAnalysis/IBMQ/QPUPerformance/Results/CPU_Data'
         result_dir = os.path.join(

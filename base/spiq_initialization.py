@@ -30,6 +30,7 @@ import argparse
 import numpy as np
 import stim
 
+import config
 import Scripts.ProblemGenerator as ProblemGenerator
 import Scripts.QUBOGenerator as QUBOGenerator
 from qiskit.circuit import ParameterExpression
@@ -52,6 +53,10 @@ from clapton.circuit_manipulation import (
 )
 from clapton.clapton import claptonize, loss_func
 from clapton.depolarization import GateGeneralDepolarizationModel
+
+
+# Above this, skip the exact ground state and the statevector self-check (2^n memory).
+MAX_EXACT_QUBITS = 25
 
 
 def _parse_rep_index(param_name: str) -> int:
@@ -180,7 +185,7 @@ def build_problem(input_idx: int | None = None, problem_json: str | None = None)
 
     card, pred, pred_sel = ProblemGenerator.get_join_ordering_problem(json_path)
 
-    qubo, penalty_weight = QUBOGenerator.generate_IBMQ_QUBO_for_left_deep_trees_v2(
+    qubo, penalty_weight = QUBOGenerator.FORMULATIONS[config.configuration["qubo-formulation"]](
         card,
         pred,
         pred_sel,
@@ -537,7 +542,9 @@ def run_spiq_initialization(
     }
     if verify_qiskit_statevector:
         try:
-            from qiskit.quantum_info import Statevector
+            if pcirc.num_qubits > MAX_EXACT_QUBITS:
+            raise RuntimeError(f"{pcirc.num_qubits} qubits is too many for a statevector")
+        from qiskit.quantum_info import Statevector
 
             def _ising_expectation(theta_vec):
                 bound = pcirc.assign_parameters(
@@ -806,6 +813,7 @@ def main():
             "pred": [list(p) for p in pred],
             "pred_sel": pred_sel,
             "penalty_weight": float(penalty_weight),
+            "formulation": config.configuration["qubo-formulation"],
         },
         "initial_point": result["initial_point"],
         "relaxed_initial_point": result["relaxed_initial_point"],
