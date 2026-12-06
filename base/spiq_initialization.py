@@ -168,7 +168,7 @@ def build_problem(input_idx: int | None = None, problem_json: str | None = None)
                 "Custom problem JSON must contain card, pred, and pred_sel"
             ) from exc
         _validate_problem(card, pred, pred_sel)
-        qubo, penalty_weight = QUBOGenerator.generate_IBMQ_QUBO_for_left_deep_trees_v2(
+        qubo, penalty_weight = QUBOGenerator.FORMULATIONS[config.configuration["qubo-formulation"]](
             card,
             pred,
             pred_sel,
@@ -543,8 +543,8 @@ def run_spiq_initialization(
     if verify_qiskit_statevector:
         try:
             if pcirc.num_qubits > MAX_EXACT_QUBITS:
-            raise RuntimeError(f"{pcirc.num_qubits} qubits is too many for a statevector")
-        from qiskit.quantum_info import Statevector
+                raise RuntimeError(f"{pcirc.num_qubits} qubits is too many for a statevector")
+            from qiskit.quantum_info import Statevector
 
             def _ising_expectation(theta_vec):
                 bound = pcirc.assign_parameters(

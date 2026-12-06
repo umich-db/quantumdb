@@ -5,6 +5,62 @@ See `RESULTS_INDEX.md` for which week folder holds which run.
 
 ---
 
+## 2026-12-06: GPU pipeline compares formulations; SPIQ parse fix
+
+**Files:**
+- `experiments/gpu_qaoa_refinement.py`
+- `base/spiq_initialization.py`
+- `base/Scripts/Postprocessing.py`
+- `base/test_plan_quality.py` (new)
+- `logs/run_gpu_matrix.sh` (new)
+- `experiments/summarize_gpu_matrix.py` (new)
+- `experiments/SPIQ_GPU_QAOA_GUIDE.md`
+- `requirements-gpu.txt`
+
+**What changed**
+- **GPU runner, QUBO choice:** it now rebuilds the QUBO the SPIQ bundle was made with (`problem_input.formulation`). Before, it always built the old `q2o` QUBO. Bundles that don't record a formulation still get `q2o`, as before.
+- **GPU runner, plan quality:** it reports `plan_quality_initial` and `plan_quality_trace_best`, the exact plan quality at the start and at the lowest-energy point found.
+- **GPU runner, energy gaps:** it also records the workload's ground energy E₀ (brute force, up to 26 qubits) and the uniform-superposition energy E_uniform (closed form). From these it gives two gaps at the start and at the lowest-energy point:
+  - `percent_gap` = 100·(E − E₀)/|E₀|;
+  - `normalized_gap` = (E − E₀)/(E_uniform − E₀): 0 = ground state, 1 = no better than a random guess.
+
+  **Use `normalized_gap` to compare formulations.** `percent_gap` depends on each QUBO's constant and penalty weight. A random guess already sits at 127% (new) vs 294% (old) on P1, and 323% vs 847% on P3.
+
+  **Caveat:** the old formulation's E₀ on P2 belongs to an invalid plan, so reaching it there doesn't mean the problem was solved. Read the gap together with `plan_quality`.
+- **GPU runner, start vs end:** every run also records `final_energy_qubo` (the lowest energy reached), `energy_change` and `energy_change_percent` = 100·(E_final − E_initial)/|E_initial|.
+- **New `experiments/summarize_gpu_matrix.py`:** collects all runs into `summary.csv`, one row per run. `run_gpu_matrix.sh` calls it at the end. Each row has:
+  - initial and final energy, and the % change;
+  - P(optimal plan), raw and after repair;
+  - shots needed to see the optimal plan with 99% confidence, = ⌈ln 0.01 / ln(1 − p)⌉;
+  - expected cost ratio and P(valid).
+- **GPU runner, optimizer:** `--optimizer nft` is the new default, and `cobyla` is still available. `run_gpu_matrix.sh` uses NFT (`OPTIMIZER=nft`) and writes to `experiments/results/formulation_x_init_<optimizer>`. The summary has an `optimizer` column.
+  - **Dependency:** `requirements-gpu.txt` adds `qiskit-algorithms==0.3.1`, because qiskit 1.x has no `qiskit.algorithms`.
+  - **Why NFT fits:** every relaxed gate is a plain `Rz(theta)`, which is exactly the form NFT's sinusoid step assumes. It also did better than COBYLA in the earlier NFT runs.
+  - **Not yet run:** the NFT path can't run in the container (Python 3.8, too old for qiskit 1.3). The pilot on the GPU machine is its first test.
+- **Which numbers compare what:**
+  - **Across formulations:** P(optimal), shots-to-solution and the cost ratio only.
+  - **Within one formulation:** energies and % change. SPIQ and random runs of the same workload share the circuit and QUBO, so their energies compare directly.
+- **SPIQ `--problem-json`:** it now uses the configured formulation (`QUBO_FORMULATION`), the same as `--input_idx` already did, and as the bundle already recorded.
+- **New `Postprocessing.plan_quality(probabilities, card, pred, pred_sel)`:** decodes only the v[t, j] bits, which come first in both formulations. It returns:
+  - `p_valid`;
+  - `p_optimal_raw` and `p_optimal_fallback`;
+  - `expected_cost_ratio_fallback`.
+- **Indentation fix in `spiq_initialization.py`:** the file didn't parse at all; the statevector check block was mis-indented. This came in with `79daf329` (scale-up), so it is also on `spiq-joo`. The container's copy of the repo had a correct version, which is why runs there worked.
+- **New `logs/run_gpu_matrix.sh`:** runs formulation (new, old) × P1–P3 × depth (p = 2, 3) × start (SPIQ, random seeds 1–5). Every cell uses the same relaxed per-gate circuit and COBYLA budget, and only the start differs.
+
+**Why**
+- **Wrong QUBO:** a new-formulation bundle would have been evaluated against the old QUBO. That is a different qubit count (P3: 8 vs 20), so the run fails.
+- **Energies can't compare formulations:** QUBO energies are on different scales in the two formulations, so the comparison needs a measure of the decoded plans.
+
+**Checks**
+- `test_plan_quality.py`, in the container: on P1–P3, both formulations:
+  - Uniform distribution: `p_valid` = (R!/2) / 2^(R(R−2)).
+  - Brute-force QUBO ground state: valid and optimal for the new formulation.
+  - The old formulation's P2 ground state decodes as invalid, the known "cheating" from its low penalty.
+- The GPU runner was not run: it needs qiskit 1.x and Aer, which the container lacks. The first run on the GPU machine should be a pilot.
+
+---
+
 ## 2026-11-19: Vectorised QUBO energy in the optimizer loop
 
 **Files:** `base/IBMQExperiments.py`, `base/test_vectorised_energy.py` (new).

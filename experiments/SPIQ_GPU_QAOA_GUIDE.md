@@ -216,6 +216,16 @@ The Ising `offset` must be added back to the expectation value to recover the or
 
 If the circuit is transpiled and receives a layout, map the observable to the same layout before evaluation. The generic project runner directly loads the saved QPY circuit and therefore does not perform another layout transformation.
 
+### Optimizer
+
+`--optimizer nft` is the default and is used for all project runs; `--optimizer cobyla` keeps the original behaviour.
+
+NFT (Nakanishi–Fujii–Todo) updates one angle at a time. It fits the exact sinusoid that the energy follows in that angle, so each step needs only a few evaluations. That assumption holds here, because `relax_qaoa_parameters` turns every gate into a plain `Rz(theta)`; the coefficient c is kept only in the parameter's name.
+
+`--maxiter` is NFT's `maxfev`, the number of objective calls. NFT can overshoot it by a few calls, because each step evaluates several points. One sweep over all angles costs about two calls per angle.
+
+NFT needs `qiskit-algorithms` (listed in `requirements-gpu.txt`), because qiskit 1.x no longer ships `qiskit.algorithms`.
+
 ### Evaluation-budget convention
 
 - The explicit initialization evaluation is outside the optimizer-call budget.

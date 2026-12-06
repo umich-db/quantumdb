@@ -160,6 +160,47 @@ def readout(response, card, pred, pred_sel, card_dict):
     return best_solutions_for_time, solutions
 
 
+def plan_quality(probabilities, card, pred, pred_sel):
+    """Formulation-independent quality of an exact output distribution, for comparing QUBOs.
+
+    `probabilities[i]` is the probability of basis state i, qiskit order (variable k = bit k of i).
+    Both formulations put v[t, j] first (variable t*(R-2)+j), so only those R(R-2) bits are decoded;
+    the old formulation's predicate bits are summed out.
+
+    Returns the probability that
+      p_valid: v is a valid left-deep plan (join j holds j+2 relations, joined relations stay joined);
+      p_optimal_raw: the raw decoded order (no repair) has the optimal cost;
+      p_optimal_fallback: the order after the fallback repair has the optimal cost;
+    and expected_cost_ratio_fallback = E[cost after repair] / optimal cost (1.0 = always optimal).
+    """
+    from itertools import permutations
+    R, J = len(card), len(card) - 2
+    m = R * J
+    pred = [tuple(p) for p in pred]  # postprocess_join_order concatenates tuples
+    marginal = np.bincount(np.arange(len(probabilities)) & ((1 << m) - 1), weights=probabilities, minlength=1 << m)
+    card_dict = {}
+    cost = lambda order: get_costs_for_leftdeep_tree(list(order), card, pred, pred_sel, card_dict)
+    optimal = min(cost(o) for o in permutations(range(R)))
+    weights = np.arange(J, 0, -1)
+    out = {"p_valid": 0.0, "p_optimal_raw": 0.0, "p_optimal_fallback": 0.0, "expected_cost_ratio_fallback": 0.0}
+    for pattern, p in enumerate(marginal):
+        if p == 0:
+            continue
+        v = np.array([(pattern >> k) & 1 for k in range(m)]).reshape(R, J)
+        if all(v[:, j].sum() == j + 2 for j in range(J)) and (v[:, 1:] >= v[:, :-1]).all():
+            out["p_valid"] += p
+        score = v @ weights
+        raw = get_raw_join_order(score)
+        repaired = postprocess_join_order(raw, score, R, pred)
+        out["p_optimal_raw"] += p * np.isclose(cost(raw), optimal)
+        fallback_cost = cost(repaired)
+        out["p_optimal_fallback"] += p * np.isclose(fallback_cost, optimal)
+        out["expected_cost_ratio_fallback"] += p * fallback_cost / optimal
+    out = {k: float(v) for k, v in out.items()}
+    out["optimal_cost"] = float(optimal)
+    return out
+
+
 def write_readout_csv(csv_path, best_for_time, all_solutions):
     """Write the two `readout` result tables into one CSV, each preceded by a '# ...' marker row."""
     columns = ["join_order", "cost", "time_ms", "used_fallback", "energy", "count", "probability"]
