@@ -1,0 +1,114 @@
+{
+  "benchmark": "JOB",
+  "query_id": "1d",
+  "formulation": "qaoa",
+  "statistics_method": "filtered base-table counts; per-predicate filtered equality-join count divided by filtered-cardinality product; QUBO row estimates floored at one before deriving logarithmic coefficients",
+  "relations": [
+    {
+      "id": 0,
+      "table": "company_type",
+      "alias": "ct"
+    },
+    {
+      "id": 1,
+      "table": "info_type",
+      "alias": "it"
+    },
+    {
+      "id": 2,
+      "table": "movie_companies",
+      "alias": "mc"
+    },
+    {
+      "id": 3,
+      "table": "movie_info_idx",
+      "alias": "mi_idx"
+    },
+    {
+      "id": 4,
+      "table": "title",
+      "alias": "t"
+    }
+  ],
+  "measured_card": [
+    1,
+    1,
+    1337088,
+    1380035,
+    1381452
+  ],
+  "cards": {
+    "0": 1,
+    "1": 1,
+    "2": 1337088,
+    "3": 1380035,
+    "4": 1381452
+  },
+  "card": [
+    1,
+    1,
+    1337088,
+    1380035,
+    1381452
+  ],
+  "pred": [
+    [
+      0,
+      2
+    ],
+    [
+      2,
+      4
+    ],
+    [
+      3,
+      4
+    ],
+    [
+      2,
+      3
+    ],
+    [
+      1,
+      3
+    ]
+  ],
+  "pred_sel": [
+    0.10538124641010914,
+    3.374458747575242e-07,
+    3.482993337369458e-07,
+    1.3251574789167016e-06,
+    7.246193031336162e-06
+  ],
+  "pairwise_join_rows": [
+    140904,
+    623304,
+    664016,
+    2445218,
+    10
+  ],
+  "qubo_pairwise_join_rows": [
+    140904,
+    623304,
+    664016,
+    2445218,
+    10
+  ],
+  "cardinality_floor": 1,
+  "cardinality_floor_adjustments": {
+    "base_relation_ids": [],
+    "predicate_indices": []
+  },
+  "num_qubits": 15,
+  "qaoa_status": "ready",
+  "modeled_optimum": {
+    "cost": 12.867199894092789,
+    "order": [
+      0,
+      1,
+      3,
+      2,
+      4
+    ]
+  }
+}

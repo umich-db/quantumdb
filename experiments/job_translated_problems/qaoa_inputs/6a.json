@@ -1,0 +1,114 @@
+{
+  "benchmark": "JOB",
+  "query_id": "6a",
+  "formulation": "qaoa",
+  "statistics_method": "filtered base-table counts; per-predicate filtered equality-join count divided by filtered-cardinality product; QUBO row estimates floored at one before deriving logarithmic coefficients",
+  "relations": [
+    {
+      "id": 0,
+      "table": "cast_info",
+      "alias": "ci"
+    },
+    {
+      "id": 1,
+      "table": "keyword",
+      "alias": "k"
+    },
+    {
+      "id": 2,
+      "table": "movie_keyword",
+      "alias": "mk"
+    },
+    {
+      "id": 3,
+      "table": "name",
+      "alias": "n"
+    },
+    {
+      "id": 4,
+      "table": "title",
+      "alias": "t"
+    }
+  ],
+  "measured_card": [
+    36244344,
+    1,
+    4523930,
+    2,
+    391666
+  ],
+  "cards": {
+    "0": 36244344,
+    "1": 1,
+    "2": 4523930,
+    "3": 2,
+    "4": 391666
+  },
+  "card": [
+    36244344,
+    1,
+    4523930,
+    2,
+    391666
+  ],
+  "pred": [
+    [
+      1,
+      2
+    ],
+    [
+      2,
+      4
+    ],
+    [
+      0,
+      4
+    ],
+    [
+      0,
+      2
+    ],
+    [
+      0,
+      3
+    ]
+  ],
+  "pred_sel": [
+    3.094654426571587e-06,
+    1.6904968938707503e-07,
+    4.1810122200346823e-07,
+    1.3159089407545708e-06,
+    6.7044943619341e-06
+  ],
+  "pairwise_join_rows": [
+    14,
+    299534,
+    5935230,
+    215765477,
+    486
+  ],
+  "qubo_pairwise_join_rows": [
+    14,
+    299534,
+    5935230,
+    215765477,
+    486
+  ],
+  "cardinality_floor": 1,
+  "cardinality_floor_adjustments": {
+    "base_relation_ids": [],
+    "predicate_indices": []
+  },
+  "num_qubits": 15,
+  "qaoa_status": "ready",
+  "modeled_optimum": {
+    "cost": 14.926972703427664,
+    "order": [
+      1,
+      2,
+      4,
+      0,
+      3
+    ]
+  }
+}

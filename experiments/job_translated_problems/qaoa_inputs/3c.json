@@ -1,0 +1,98 @@
+{
+  "benchmark": "JOB",
+  "query_id": "3c",
+  "formulation": "qaoa",
+  "statistics_method": "filtered base-table counts; per-predicate filtered equality-join count divided by filtered-cardinality product; QUBO row estimates floored at one before deriving logarithmic coefficients",
+  "relations": [
+    {
+      "id": 0,
+      "table": "keyword",
+      "alias": "k"
+    },
+    {
+      "id": 1,
+      "table": "movie_info",
+      "alias": "mi"
+    },
+    {
+      "id": 2,
+      "table": "movie_keyword",
+      "alias": "mk"
+    },
+    {
+      "id": 3,
+      "table": "title",
+      "alias": "t"
+    }
+  ],
+  "measured_card": [
+    30,
+    706674,
+    4523930,
+    1749031
+  ],
+  "cards": {
+    "0": 30,
+    "1": 706674,
+    "2": 4523930,
+    "3": 1749031
+  },
+  "card": [
+    30,
+    706674,
+    4523930,
+    1749031
+  ],
+  "pred": [
+    [
+      1,
+      3
+    ],
+    [
+      2,
+      3
+    ],
+    [
+      1,
+      2
+    ],
+    [
+      0,
+      2
+    ]
+  ],
+  "pred_sel": [
+    3.8544177197627007e-07,
+    3.466252315925257e-07,
+    1.2702538329956707e-06,
+    9.542587971078244e-05
+  ],
+  "pairwise_join_rows": [
+    476404,
+    2742670,
+    4060930,
+    12951
+  ],
+  "qubo_pairwise_join_rows": [
+    476404,
+    2742670,
+    4060930,
+    12951
+  ],
+  "cardinality_floor": 1,
+  "cardinality_floor_adjustments": {
+    "base_relation_ids": [],
+    "predicate_indices": []
+  },
+  "num_qubits": 8,
+  "qaoa_status": "ready",
+  "modeled_optimum": {
+    "cost": 20802.65092519115,
+    "order": [
+      0,
+      2,
+      3,
+      1
+    ]
+  }
+}
