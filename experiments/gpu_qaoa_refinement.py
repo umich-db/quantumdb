@@ -137,12 +137,16 @@ def _gaps(value: float, references: dict) -> dict:
     }
 
 
-def _plan_quality(pcirc, parameters, metadata: dict) -> dict:
+def _plan_quality(pcirc, parameters, metadata: dict, device: str) -> dict:
     """Exact join-order quality of the state at `parameters` (comparable across formulations)."""
-    from qiskit.quantum_info import Statevector
     import Scripts.Postprocessing as postprocessing  # base/ is on sys.path after _build_qubo
 
-    probabilities = Statevector(pcirc.assign_parameters(parameters)).probabilities()
+    # Aer on the run's device, not qiskit.quantum_info.Statevector: same probabilities (1e-20 apart on
+    # P5) but 0.7 s instead of 172 s for 24 qubits.
+    circuit = pcirc.assign_parameters(parameters)
+    circuit.save_statevector()
+    simulator = AerSimulator(method="statevector", device=device, precision="double")
+    probabilities = np.abs(np.asarray(simulator.run(circuit).result().get_statevector())) ** 2
     return postprocessing.plan_quality(
         probabilities, metadata["card"], metadata["pred"], metadata["pred_sel"]
     )
@@ -290,8 +294,8 @@ def main() -> None:
     trace_best_index = int(np.argmin(history))
     trace_best_energy = float(history[trace_best_index])
     trace_best_parameters = parameter_history[trace_best_index]
-    plan_quality_initial = _plan_quality(pcirc, initial, bundle["problem_input"])
-    plan_quality_best = _plan_quality(pcirc, trace_best_parameters, bundle["problem_input"])
+    plan_quality_initial = _plan_quality(pcirc, initial, bundle["problem_input"], args.device)
+    plan_quality_best = _plan_quality(pcirc, trace_best_parameters, bundle["problem_input"], args.device)
     payload = {
         "formulation": bundle["problem_input"].get("formulation", "q2o"),
         "reps": bundle.get("reps"),

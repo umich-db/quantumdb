@@ -235,6 +235,47 @@ What this shows:
 Plots: not yet; `graphs/nft.rmd` covers the 1000-evaluation runs.
 
 
+### GPU matrix: formulation × start × optimizer × depth, P1–P5, 10,000 evaluations (2026-12-08)
+
+Run on dbresearch2 with `logs/run_gpu_matrix.sh`. The output is in `experiments/results/gpu_matrix_10000/`, with one row per run in `summary.csv` (192 runs).
+
+**Setup:**
+- Every run optimises the relaxed per-gate circuit, with exact statevector energies.
+- Each cell has 1 SPIQ start and 5 random starts (seeds 1–5), and each start is run with both NFT and COBYLA.
+- The old formulation is skipped on P4 and P5, where it needs 30 and 52 qubits.
+- Plan quality is measured with `plan_quality`, which decodes only the v bits after the fallback repair.
+
+The table gives P(optimal plan), the mean over the 5 random seeds, with the cost ratio in brackets for P3.
+
+| Problem | Depth | New, COBYLA | New, NFT | Old, COBYLA | Old, NFT | SPIQ start (new; COBYLA / NFT) |
+|---|---|---|---|---|---|---|
+| P1 | 2 / 3 | 1.00 / 1.00 | 1.00 / 1.00 | 0.91 / 0.90 | 0.71 / 0.95 | 1.00 |
+| P2 | 2 / 3 | 0.70 / 0.62 | 0.70 / **1.00** | 0.65 / 0.60 | 0.51 / 1.00* | 0.50; NFT at depth 3: 1.00 |
+| P3 | 2 / 3 | 0.70 / **1.00** (2.54 / 1.00) | 0.60 / 0.80 (2.98 / 1.14) | 0.38 / 0.20 (6.81 / 7.27) | 0.24 / 0.22 (6.17 / 7.31) | **0.00** (cost ratio 7.0 / 9.1) |
+| P4 | 2 / 3 | 0.38 / 0.60 | **0.80 / 0.86** | skipped | skipped | 0.12 / 0.24 at depth 2; 0 at depth 3 |
+| P5 | 2 / 3 | **0.57** / 0.16 | 0.27 / 0.15 | skipped | skipped | 0.05 / 0.00 at depth 2; 0.32 / 0.18 at depth 3 |
+
+\* For the old formulation on P2, NFT at depth 3 gives P(valid) = 0.09. Its score of 1.00 comes only from the fallback repair, which turns the invalid plans into the optimal one.
+
+What this shows:
+- **The new formulation beats the old one, and the gap grows with problem size.**
+  - On P3, the new formulation ends with a cost ratio of 1.0–3.0, against 6–7 for the old one.
+  - The new formulation's plans are valid with probability 0.95–1.00 on P1–P4.
+  - The old formulation's plans are valid with probability 0.09–0.63 on P2 and 0.16–0.46 on P3.
+  - The old formulation's SPIQ start on P2 has P(valid) = 0, because its ground state is an invalid plan.
+- **Random starts beat SPIQ starts on almost every cell.**
+  - The SPIQ start is usually a coordinate-wise minimum: the energy change is 0%, and COBYLA stops after 140–1,800 evaluations.
+  - On P3 with the new formulation, the SPIQ start never reaches the optimal plan.
+  - The exceptions are P2 with NFT at depth 3 (energy −28%, reaches the optimum) and P5 at depth 3.
+- **Depth 3 helps up to P4 but hurts on P5.**
+  - On P2–P4, depth 3 matches or improves on depth 2.
+  - On P5 (378 angles), depth 3 drops to about 0.15, so 10,000 evaluations is probably too few.
+- **Neither optimizer wins everywhere.** NFT is better on P4 and on P2 at depth 3; COBYLA is better on P3 and on P5 at depth 2.
+- **Energy change from random starts, new formulation (mean of both depths and both optimizers):** P1 −51%, P2 −64%, P3 −75%, P4 −78%, P5 −75%. Larger problems drop further from where they start, but on P5 this no longer turns into more optimal plans.
+- **Run time per run (RTX 5080):**
+  - New formulation: about 1.5 min (P1), 4 min (P2–P3), 7 min (P4) and 40–45 min (P5).
+  - Old formulation on P3 (20 qubits): about 13–29 min.
+
 ## Multi-start runs (`outputs/multi-spiq/energy/WeekNN` = energy logs, `outputs/multi-spiq/WeekNN` = postprocessed readouts)
 
 | Week | Problem | Method | Notes |

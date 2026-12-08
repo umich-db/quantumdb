@@ -5,6 +5,72 @@ See `RESULTS_INDEX.md` for which week folder holds which run.
 
 ---
 
+## 2026-12-08: GPU matrix results; shots-to-solution fix
+
+**Files:** `experiments/summarize_gpu_matrix.py`, `docs/RESULTS_INDEX.md`.
+
+**What changed**
+- **`shots_to_solution` now uses `log1p(-p)`.** For a tiny but non-zero P(optimal), around 1e-17, `log(1 - p)` rounded to 0 and the division crashed. The summary now covers all 192 runs.
+- **Results:** the full matrix (P1–P5; new vs old formulation; SPIQ vs random start; NFT vs COBYLA; depth 2 vs 3) is written up in the `RESULTS_INDEX.md` findings.
+
+---
+
+## 2026-12-06: P4/P5 on the GPU pipeline; fast plan quality
+
+**Files:** `base/Scripts/Postprocessing.py`, `experiments/gpu_qaoa_refinement.py`, `base/test_plan_quality.py`.
+
+**What changed**
+- **`plan_quality` is vectorised over all 2^m v-patterns.**
+  - Validity is a single array test.
+  - Decoding (argsort, then argmax among neighbours) only compares scores. So each score vector is replaced by its rank pattern (the number of smaller scores in its row), and each distinct pattern, at most 4,683 for R = 6, is decoded once.
+- **The runner gets plan-quality probabilities from Aer** on the run's device (`save_statevector`), not from `qiskit.quantum_info.Statevector`.
+- **The P4 and P5 matrix (new formulation only)** runs into the same `gpu_matrix_10000` folder: `FORMULATIONS=qaoa PROBLEMS="3 4" bash logs/run_gpu_matrix.sh`.
+  - **Old formulation skipped:** P4 needs 30 qubits, so the statevector alone is 16 GiB, more than the RTX 5080's 15.9 GiB. P5 needs 52 qubits.
+
+**Why:** P5 with the new formulation has 24 qubits. The old code spent about 12 minutes per run outside the optimizer:
+- qiskit's CPU `Statevector` took 172 s per call, twice per run;
+- the per-pattern decode was a Python loop over 16.8M states.
+
+The evaluations themselves took 3 s.
+
+**Checks**
+- **Same results as before:**
+  - `test_plan_quality.py` compares the new `plan_quality` with the original loop on random distributions for every workload up to 12 qubits; they agree to 1e-12.
+  - On P5, Aer and `Statevector` probabilities differ by at most 1e-20. A P5 rerun reproduces the earlier plan quality to 1e-11, with an identical starting energy.
+- **Speed:** one P5 run (10 evaluations) went from 720 s to 49 s. Decoding P5 takes 12 s, E₀ by brute force 20 s.
+- **RTX 5080, per evaluation:**
+
+  | | p = 2 | p = 3 |
+  |---|---|---|
+  | P4 new (15 qubits) | 0.04 s | 0.07 s |
+  | P5 new (24 qubits) | 0.23 s | 0.38 s |
+
+---
+
+## 2026-12-06: GPU matrix runs both optimizers at 10,000 evaluations
+
+**Files:** `logs/run_gpu_matrix.sh`, `experiments/summarize_gpu_matrix.py`.
+
+**What changed**
+- `run_gpu_matrix.sh` runs every cell with both NFT and COBYLA (`OPTIMIZERS="nft cobyla"`) at `MAXITER=10000`.
+- SPIQ now runs once per (formulation, depth, problem) and writes to `$OUT/spiq/...`. Every optimizer and every start of that cell reuses the bundle, and a rerun skips cells whose bundle already exists.
+- Runs go to `$OUT/<optimizer>/<formulation>/reps<p>/input<idx>/`. The default `OUT` is `experiments/results/gpu_matrix_<MAXITER>`.
+- The summary collects every optimizer into one `summary.csv`.
+- `N_PROC` defaults to 8 again.
+
+**Why**
+- **Both optimizers:** the user asked for NFT and COBYLA at 10,000 evaluations each, for p = 2 and p = 3.
+- **Shared SPIQ:** a single SPIQ search per cell means the optimizers start from the same point and differ only in the optimizer.
+- **`N_PROC=8`:** with 12, SPIQ crashed on P1. `clapton.eval_xs_terms_mp` splits S·P fitness tasks into chunks of ⌈S·P/n_proc⌉ each; at 66 tasks and 12 processes, the 12th chunk starts past the end and `n_to_dits` asserts. 8 is what every earlier run used.
+
+**Checks**
+- Pilot on dbresearch2 (P1, both formulations, both optimizers, 20 evaluations):
+  - 8 runs, and one SPIQ bundle per cell.
+  - A rerun reuses the bundles.
+- Timing on the RTX 5080: old P3 at p = 3 (20 qubits, 402 angles) takes 0.078 s per evaluation; small circuits about 0.02 s.
+
+---
+
 ## 2026-12-06: GPU pipeline compares formulations; SPIQ parse fix
 
 **Files:**

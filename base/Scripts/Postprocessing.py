@@ -182,14 +182,24 @@ def plan_quality(probabilities, card, pred, pred_sel):
     cost = lambda order: get_costs_for_leftdeep_tree(list(order), card, pred, pred_sel, card_dict)
     optimal = min(cost(o) for o in permutations(range(R)))
     weights = np.arange(J, 0, -1)
-    out = {"p_valid": 0.0, "p_optimal_raw": 0.0, "p_optimal_fallback": 0.0, "expected_cost_ratio_fallback": 0.0}
-    for pattern, p in enumerate(marginal):
+    # Vectorised over all 2^m patterns (2^24 for P5 new). Decoding (argsort, then argmax among neighbours) only
+    # compares scores, so each score vector is replaced by its rank pattern (count of smaller scores in the row)
+    # and each distinct pattern (at most 4683 for R = 6) is decoded once.
+    V = ((np.arange(1 << m)[:, None] >> np.arange(m)) & 1).astype(np.int8).reshape(-1, R, J)
+    valid = (V.sum(axis=1) == np.arange(2, J + 2)).all(axis=1) & (V[:, :, 1:] >= V[:, :, :-1]).all(axis=(1, 2))
+    scores = V @ weights
+    del V
+    ranks = (scores[:, :, None] > scores[:, None, :]).sum(axis=2)
+    del scores
+    keys, inverse = np.unique(ranks @ R ** np.arange(R), return_inverse=True)
+    del ranks
+    mass = np.bincount(inverse.ravel(), weights=marginal, minlength=len(keys))
+    out = {"p_valid": float(marginal[valid].sum()), "p_optimal_raw": 0.0, "p_optimal_fallback": 0.0,
+           "expected_cost_ratio_fallback": 0.0}
+    for key, p in zip(keys, mass):
         if p == 0:
             continue
-        v = np.array([(pattern >> k) & 1 for k in range(m)]).reshape(R, J)
-        if all(v[:, j].sum() == j + 2 for j in range(J)) and (v[:, 1:] >= v[:, :-1]).all():
-            out["p_valid"] += p
-        score = v @ weights
+        score = np.array([(key // R ** t) % R for t in range(R)])
         raw = get_raw_join_order(score)
         repaired = postprocess_join_order(raw, score, R, pred)
         out["p_optimal_raw"] += p * np.isclose(cost(raw), optimal)
