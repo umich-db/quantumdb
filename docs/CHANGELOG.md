@@ -5,6 +5,28 @@ See `RESULTS_INDEX.md` for which week folder holds which run.
 
 ---
 
+## 2026-12-09: Zero cardinalities and selectivities
+
+**Files:** `base/Scripts/QUBOGenerator.py`, `base/Scripts/ProblemGenerator.py`, `base/test_zero_cardinality.py`.
+
+**Why:** the JOB and JoinGym benchmarks contain measured zeros: an empty filtered table, or a join with no matching rows (JOB 5a/5b; 168 of 700 JoinGym queries). Both formulations take log10 of every value. A zero became -inf and then a `nan` QUBO coefficient, with only a warning.
+
+**What changed**
+- **`get_log_values` raises `ValueError`** for any value that is not finite and > 0. It is shared by both formulations, so neither can build a non-finite QUBO any more.
+- **New `ProblemGenerator.clamp_to_one_row(card, pred, pred_sel)`**, for benchmark converters to call before building the QUBO. It assumes every table and every pairwise join gives at least one row, as PostgreSQL's `clamp_row_est` does.
+  - A table of 0 rows counts as 1.
+  - A selectivity below `1 / (card_a * card_b)` is raised to that value.
+  - That floor keeps the new formulation's penalty weight valid: one predicate can lower the energy by at most log10(card_a), which is less than 1.1 × max log10(card).
+  - The clamp is lossy: an empty join still ranks as cheap, but no longer as infinitely cheap.
+
+**Checked:** `test_zero_cardinality.py` (run in `.venv-spiq` on dbresearch2) passes:
+- both formulations reject a zero cardinality and a zero selectivity;
+- the clamped 4-table problem builds finite coefficients;
+- its ground state is a valid, optimal plan, for the new formulation and also for the old one;
+- `test_qubo_formulation.py` (P1–P5) and `test_plan_quality.py` still pass.
+
+---
+
 ## 2026-12-08: GPU matrix results; shots-to-solution fix
 
 **Files:** `experiments/summarize_gpu_matrix.py`, `docs/RESULTS_INDEX.md`.

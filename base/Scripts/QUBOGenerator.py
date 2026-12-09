@@ -27,7 +27,15 @@ from qiskit_optimization.translators import from_docplex_mp
 
 
 def get_log_values(coeff, num_decimal_pos, use_rounding=True):
-    """Return log10 of every value in `coeff`, optionally rounded to `num_decimal_pos` decimals."""
+    """Return log10 of every value in `coeff`, optionally rounded to `num_decimal_pos` decimals.
+
+    Every value must be finite and > 0: log10(0) = -inf would become a non-finite QUBO coefficient.
+    Clamp zero cardinalities/selectivities first (ProblemGenerator.clamp_to_one_row).
+    """
+    bad = [c for c in coeff if not (np.isfinite(c) and c > 0)]
+    if bad:
+        raise ValueError(f"cardinalities and selectivities must be finite and > 0, got {bad}; "
+                         "see ProblemGenerator.clamp_to_one_row")
     if use_rounding:
         log_coeff = np.around(np.log10(coeff), num_decimal_pos)
     else:
