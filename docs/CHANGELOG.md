@@ -5,6 +5,40 @@ See `RESULTS_INDEX.md` for which week folder holds which run.
 
 ---
 
+## 2026-12-09: Resume a GPU run from its best angles; P5 continued
+
+**Files:** `experiments/gpu_qaoa_refinement.py`, `logs/run_p5_resume.sh` (new), `experiments/plot_depth_analysis.py`.
+
+**Why:** after 10,000 evaluations, P5's energy was still falling (5–15% of the gap left). Estimated budget to get there: 30,000 evaluations at depth 2 and 50,000 at depth 3. Continuing the existing runs is cheaper than starting over.
+
+**What changed**
+- **`--resume-from <result.json>`:** starts the optimizer from that run's `trace_best_parameters`. It refuses a file that was run on a different circuit (checked with the QPY hash). The output records `resumed_from` and `resumed_from_evaluations`.
+  - NFT carries no state except the angles, so a resumed NFT run continues where it stopped. The only difference is that its angle-by-angle sweep starts again at the first angle.
+- **`run_p5_resume.sh`:** continues the 10 P5 NFT random-start runs (seeds 1–5 × depth 2 and 3), adding 20,000 evaluations at depth 2 and 40,000 at depth 3. Output goes to `experiments/results/gpu_matrix_resume/`.
+- **`plot_depth_analysis.py`:** joins each original trace to its continuation and adds `depth_p5_resume.png` plus a before/after table. The other charts still compare everything at 10,000 evaluations.
+
+---
+
+## 2026-12-09: Depth analysis report, fault-tolerance notes, figures
+
+**Files:** `experiments/plot_depth_analysis.py` (new), `docs/depthanalysis.md` (new), `docs/faulttolerance.md` (new), `docs/figures/*.png` (new).
+
+**Why:** the GPU matrix results only existed as one table in `RESULTS_INDEX.md`, with no plots of how the energy moves during a run. Separately, we needed notes on how the Qomet resource estimator (arXiv 2605.14042) could cost our circuits on error-corrected hardware.
+
+**What changed**
+- **`plot_depth_analysis.py`** reads the 192 run JSONs and writes 8 PNGs plus a markdown table:
+  - energy traces, shown as the remaining gap (E − E_ground)/(E_uniform − E_ground);
+  - P(optimal), cost ratio and P(valid) bars;
+  - SPIQ vs random scatter;
+  - run time;
+  - qubits vs the log₂(R!/2) minimum.
+- **`depthanalysis.md`:** the experiments, main results and full table.
+- **`faulttolerance.md`:** background, how Qomet applies, the qubit lower bound, and database metrics for resource estimation.
+
+**Checked:** the script ran on dbresearch2 (`.venv-spiq`; local matplotlib has a broken Pillow). Its table matches `summary.csv` and the RESULTS_INDEX findings. I looked at every figure.
+
+---
+
 ## 2026-12-09: Zero cardinalities and selectivities
 
 **Files:** `base/Scripts/QUBOGenerator.py`, `base/Scripts/ProblemGenerator.py`, `base/test_zero_cardinality.py`.

@@ -237,7 +237,7 @@ Plots: not yet; `graphs/nft.rmd` covers the 1000-evaluation runs.
 
 ### GPU matrix: formulation × start × optimizer × depth, P1–P5, 10,000 evaluations (2026-12-08)
 
-Run on dbresearch2 with `logs/run_gpu_matrix.sh`. The output is in `experiments/results/gpu_matrix_10000/`, with one row per run in `summary.csv` (192 runs).
+Run on dbresearch2 with `logs/run_gpu_matrix.sh`. Full write-up with energy-trace plots: `depthanalysis.md`. The output is in `experiments/results/gpu_matrix_10000/`, with one row per run in `summary.csv` (192 runs).
 
 **Setup:**
 - Every run optimises the relaxed per-gate circuit, with exact statevector energies.

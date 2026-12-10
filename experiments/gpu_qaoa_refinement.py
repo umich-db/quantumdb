@@ -194,6 +194,12 @@ def main() -> None:
         help="Print an objective-timing update every N evaluations (0 disables).",
     )
     parser.add_argument("--output", type=Path, default=Path("gpu_qaoa_result.json"))
+    parser.add_argument(
+        "--resume-from",
+        type=Path,
+        help="Earlier result JSON of the same circuit: start from its trace_best_parameters instead of "
+             "--initialization (which, with --seed, is still recorded to label the run).",
+    )
     args = parser.parse_args()
 
     if args.maxiter < 0:
@@ -220,6 +226,12 @@ def main() -> None:
         initial = np.random.default_rng(args.seed).uniform(
             0.0, 2.0 * np.pi, size=len(pcirc.parameters)
         )
+    resumed = None
+    if args.resume_from:
+        resumed = json.loads(args.resume_from.read_text())
+        if resumed["qpy_sha256"] != circuit_hash:
+            raise ValueError(f"{args.resume_from} was run on a different circuit")
+        initial = np.asarray(resumed["trace_best_parameters"], dtype=float)
     qubo = _build_qubo(bundle["problem_input"])
     operator, offset = qubo.to_ising()
     references = _energy_references(qubo)
@@ -313,6 +325,8 @@ def main() -> None:
         "ising_offset": float(offset),
         "initialization": args.initialization,
         "initialization_seed": args.seed,
+        "resumed_from": str(args.resume_from) if resumed else None,
+        "resumed_from_evaluations": resumed["evaluations"] if resumed else 0,
         "fixed_value": args.fixed_value if args.initialization == "fixed" else None,
         "optimizer": args.optimizer,
         "requested_optimizer_evaluations": args.maxiter,
